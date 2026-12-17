@@ -1,209 +1,180 @@
-# Customer Success Engineer Implementation Exercise
+# From Spec to Self-Serve: Postman CSE case study
 
-**Repository:** https://github.com/postman-cs/cse-exercise
+A working GitHub Actions workflow that onboards an OpenAPI spec into Postman end to end,
+proven on the **Payment Refund API**, plus a documented adaptation analysis for the
+**Claims Processing API** (GitLab CI) and a plan to scale the pattern to ~50 services.
 
-**Role:** Customer Success Engineer at Postman
-**Timeline:** 2-3 hours (use AI assistants)
-**Final Session:** 45 minutes (30-min presentation + 15-min live discussion)
+The original exercise brief is kept in [`docs/EXERCISE-BRIEF.md`](docs/EXERCISE-BRIEF.md).
 
-**What this role actually looks like:** CSEs spend roughly 75% of their time working in customer environments -- their cloud infrastructure, Git repos, CI/CD pipelines. Postman itself is about 25% of the day. You're an engineer who works alongside customer engineers, not someone who demos features.
+| Deliverable | Where |
+|---|---|
+| Working workflow (1 service, real workspace) | [`.github/workflows/onboard-payment-refund-api.yml`](.github/workflows/onboard-payment-refund-api.yml) |
+| Successful run | [Actions run 50130923339](https://github.com/bijal-shah2905/cse-case-study-exercise/actions/runs/50130923339) |
+| Collections as JSON exports | [`postman/exports/`](postman/exports/) |
+| Collections and environments (repo-sync format) | [`postman/collections/`](postman/collections/), [`postman/environments/`](postman/environments/) |
+| Continuous test pipeline | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
+| Adaptation analysis (2nd spec) | [`docs/ADAPTATION-ANALYSIS.md`](docs/ADAPTATION-ANALYSIS.md) |
+| Findings, bugs and open questions | [`docs/FINDINGS.md`](docs/FINDINGS.md) |
+| Trade-offs | [`docs/TRADE-OFFS.md`](docs/TRADE-OFFS.md) |
+| Setup log and build history | [`docs/SETUP.md`](docs/SETUP.md) |
+| Presentation | Exported separately as PDF/PPTX |
 
-**Why This Exercise Matters:** CSEs solve infrastructure problems for enterprise customers -- sometimes building from scratch, sometimes leveraging existing tooling. This exercise tests whether you can take production-grade automation, apply it to a realistic customer environment, adapt it when things don't fit, and present a credible scaling and handoff plan.
+---
 
-## The Situation
+## 1. How I built it
 
-**Customer Profile:** Large financial services company, high six-figure ARR, ~2,000 Postman seats across the engineering org
+**Choice of service.** `payment-refund-api` (Lambda / API Gateway, GitHub Actions): the
+customer's most common pattern, and a money-moving API where contract testing matters.
 
-The company has hundreds of APIs across the organization. Your engagement is scoped to one platform engineering team that supports roughly 50 services across several product lines (payments, lending, insurance). They're the pilot -- if this works, it expands org-wide.
+**Workflow** (`workflow_dispatch`, one click):
 
-**Current State (key facts):**
-- User activity is decent on paper, but systemic engineering value is low
-- Hundreds of shared workspaces with inconsistent structure and ownership
-- Thousands of collections, many ad-hoc single requests with only basic status checks
-- It can take hours to discover and successfully call an internal API
-- No API catalog, no centralized governance, no automated contract testing
-- Infrastructure is mixed: most services run on AWS Lambda behind API Gateway, some on ECS behind ALBs, a handful on Kubernetes. CI/CD is mixed too, and the surrounding delivery patterns are not uniform across teams.
-- Most teams use GitHub Actions for CI/CD, but one group runs GitLab CI and has no plans to switch
-- Some services have OpenAPI specs in their repos. Many don't. Some have outdated specs that have drifted from the actual implementation.
+1. **Check out the repo.** The spec is read from the checkout (`spec-path`), not fetched by
+   URL, so the repo can stay private.
+2. **Mint a short-lived access token** with `postman-resolve-service-token-action@v2`, from
+   a **service-account** API key. Personal keys are rejected by design.
+3. **Onboard** with `postman-api-onboarding-action@v3`, which runs bootstrap (creates the
+   Postman assets), then repo-sync (writes them back to Git), then a warning-only test run.
+4. **Export** the 3 collections as classic `.postman_collection.json` files into
+   `postman/exports/`, read fresh from the Postman API using the IDs in
+   `.postman/resources.yaml`.
 
-**Baseline Problem:** Engineers routinely lose significant time just trying to discover and successfully call internal APIs -- jumping across systems, hitting dead ends, and piecing together tribal knowledge. Writing tests against internal endpoints is equally painful: there's often no spec to reference, no collection to start from, and no environment config to plug in. The team knows these problems are widespread but doesn't know where to start fixing them. APIs exist in production but aren't discoverable, documented, or testable through Postman.
+**What one run creates.** A workspace, the spec in Spec Hub, 3 collections (baseline,
+`[Smoke]`, `[Contract]`), 4 environments (prod/uat/qa/dev, each with its own `baseUrl`),
+a mock server, a monitor every 6 hours, and a `ci.yml` that runs Smoke then Contract on
+every push, PR and every 6 hours. The first run in this repo took 1 min 15 s and committed
+138 files.
 
-**The Platform Team (your counterpart):** A 4-person platform/ops team spans all the product lines. They manage the AWS accounts, CI/CD templates, and shared infrastructure. They don't write application code but they own the deployment pipelines and would maintain any cross-cutting automation after CSE leaves. They care about: working within their existing CI/CD patterns (they won't adopt a new tool just for Postman), being able to onboard new services themselves without calling you, and keeping maintenance low. They're stretched thin.
+**Why the starter asset wasn't used.** `starter-assets/actions/onboard-service/action.yml`
+wires `spec-url: ${{ inputs.spec-path }}` (a bug) and uses older action versions. The
+workflow calls `postman-api-onboarding-action@v3` directly instead.
 
-**Key contacts:**
-- VP of Platform Engineering (your primary stakeholder -- cares about the value and needs to present progress to the CIO in 60 days)
-- A senior DevOps engineer on the platform team (your hands-on partner)
-- An engineering manager on the payments side who's willing to pilot first
-- A QA lead on the lending side who previously used Postman heavily at a prior company
+**Problems fixed during the build** (detail in [`docs/SETUP.md`](docs/SETUP.md)):
 
-**What you have vs what you don't:**
-- You have: a Postman API key and workspaces you control, three OpenAPI specs representing services with different characteristics, and pre-built GitHub Actions with public documentation. Review the specs carefully -- they represent real-world documentation, complete with the kinds of inconsistencies you'd find in any enterprise environment.
-- You don't have: access to the customer's AWS account, GitLab instance, internal repos, gateway configs, or CI/CD pipelines
+| Problem | Fix |
+|---|---|
+| Spec URL returned 404 on a private repo | Read the spec from the checkout (`spec-path`) |
+| Token minting rejected a personal API key | Service-account key |
+| GitHub refused the push of `ci.yml` | Token with workflow write access as `gh-fallback-token` |
+| Every request hit `http:///refunds` | `env-runtime-urls-json` maps each environment to its URL |
+| Reruns overwrote hand edits to `ci.yml` | `generate-ci-workflow: false` after the first run |
 
-**Your Mission:** Demonstrate how you'd onboard services into the API catalog with automated test coverage -- using pre-built tooling where it fits, and building where it doesn't -- and present a credible plan for scaling this across the pilot team's ~50 services and eventually org-wide.
+## 2. What's universal vs what changes per service
 
-## Your Assignment
+| Universal (build once) | Per service (inputs only) | Needs people (by design) |
+|---|---|---|
+| The workflow: mint token, onboard, export | `project-name`, `spec-path` | Business-rule tests |
+| The `ci.yml` test job (Smoke, then Contract) | Environment names and base URLs | Async / polling flows |
+| `.postman/resources.yaml` receipt and folder layout | Auth type and test credentials | Spec ownership and review |
+| Pinned tool versions, operating rules | CI provider (GitHub or GitLab) | Services with no spec yet |
+| Spec lint as a pre-flight gate | mTLS certificates, if any | Catalog governance |
 
-This exercise has two parts: **working implementation** (against the Postman API -- no AWS account required) and **consulting design** (how you'd adapt the pattern for the customer's real infrastructure).
+In this workflow, only `project-name`, `spec-path`, `environments-json` and
+`env-runtime-urls-json` are specific to Payments. For Claims on GitLab, the Postman-side
+assets transfer unchanged; only the thin CI envelope changes (a small `.gitlab-ci.yml`
+running the same two Postman CLI commands). See
+[`docs/ADAPTATION-ANALYSIS.md`](docs/ADAPTATION-ANALYSIS.md).
 
-### Part 1: Working Implementation (Build It)
+## 3. What the generated checks infer from the spec vs what needs service knowledge
 
-You're provided with:
-- Three OpenAPI specs representing services with different characteristics (see [specs/](https://github.com/postman-cs/cse-exercise/tree/main/specs))
-- Three pre-built Postman GitHub Actions with public READMEs (see "Provided Materials")
-- An optional repo-local starter asset under `starter-assets/` that you may adapt or ignore
+**Inferred automatically, on every onboarding run:**
+- **Smoke (3 checks per request):** status is 2xx/3xx, body isn't empty, response time is
+  under `RESPONSE_TIME_THRESHOLD` (2,000 ms).
+- **Contract (37 checks per request):** status codes, bodies, headers and parameters
+  against the spec; required credentials are sent; about 20 HTTP-standard rules (RFC 9110
+  and others).
+- **Spec self-consistency:** the run itself flagged the `full_refund` example sending
+  `amount: null` against its own schema.
 
-**What you need to do:**
+**Not inferable; needs someone who knows the service:**
+- Business rules written in prose (Payments: max 5 refunds per transaction, 180-day window;
+  Claims: 90-day filing window, one claim per incident).
+- Multi-step and async flows (create, then poll `/status`).
+- Real authentication (OAuth2 / JWT / API-key test credentials).
+- Whether the spec itself is right; a missing `Idempotency-Key` header can't be tested until
+  the spec declares it.
 
-1. **Build a working workflow** for a first service of your choice
-   - Choose one of the provided specs, wire together a GitHub Actions workflow, and get it running end-to-end against a real Postman workspace you control
-   - You may use the included starter asset, modify it, or bypass it and wire the immutable upstream actions directly
-   - The result should be: workspace created, spec uploaded to Spec Hub, collections generated (baseline, smoke, contract), environments configured, collections exported to your repo
+**Why it matters operationally:** a green Contract run means "matches the spec", not "the
+business is safe". The generated suite is the broad safety net; a few hand-written tests
+cover the rules that make money.
 
-2. **Adaptation Analysis for a second spec** that has meaningfully different characteristics from the first
-   - Produce a documented analysis of what would change in your workflow to handle the second service
-   - Explain what stays the same, what changes, and what you would need from the customer's platform team to make it work
+## 4. What the customer's platform team needs to provide
 
-3. **README with:**
-   - How you built the workflow and what decisions you made
-   - What's universal in the onboarding pattern vs what changes per service
-   - What the generated checks can infer from the spec alone vs what still requires service-specific knowledge, and why that distinction matters operationally
-   - What the customer's ops/platform team would need to configure on their side (things you can't do without their AWS account, GitLab access, etc.)
-   - Run instructions, validation notes, and trade-offs
+- **Postman:** an Enterprise plan (service accounts; API Catalog is not on the trial) and a
+  service account per environment boundary, owned by the platform team.
+- **GitHub:** a bot identity or GitHub App with workflow write access, instead of a person's
+  token; secrets `POSTMAN_API_KEY` and `GH_WORKFLOW_PAT` per repo or at org level.
+- **GitLab (Claims):** a project or group access token for the bot, runner access, and a
+  decision on a shared `include:` template vs per-service `.gitlab-ci.yml`.
+- **Environments:** reachable non-prod base URLs and test credentials for each service.
+- **Network:** a route from CI runners (or Postman's monitors) to private APIs, and mTLS
+  certificates where required.
+- **Ownership:** a named spec owner per API team, and who rotates which keys.
 
-**Non-negotiable requirement:**
-- This must work end-to-end against a real Postman workspace using a real API key you control.
-- No mocked API responses, fake outputs, placeholder screenshots, or pseudocode presented as a working solution.
-- You should be able to explain what the workflow is doing, how the actions chain together, what would happen on rerun, and what you ran into while building it.
+## 5. How to run it
 
-### Part 2: Consulting Design (Present It)
+1. Add the repo secrets `POSTMAN_API_KEY` (service-account key) and `GH_WORKFLOW_PAT`
+   (token with Contents and Workflows write access). See [`docs/SETUP.md`](docs/SETUP.md).
+2. **Actions** > **Onboard payment-refund-api** > **Run workflow**.
+3. When it finishes (about a minute), pull the repo to see the generated `postman/` and
+   `.postman/` files. `ci.yml` starts on its own from the run's commit.
 
-The working implementation proves you can execute. The presentation proves you can consult.
+**To onboard another service:** copy the workflow and change `project-name`, `spec-path`,
+`environments-json` and `env-runtime-urls-json`. Leave `generate-ci-workflow` at its
+default (`true`) for the first run only, then set it to `false`.
 
-**30 minutes to present, 15 minutes live discussion. The session is 45 minutes total.**
+## 6. Validation notes
 
-The build is table stakes, but the real signal is in how you explain what you're proposing and how you handle questions you didn't prepare for. Expect the discussion portion to include scenario-based questions about what changes operationally once the first happy-path run is over -- not just clarifications on your slides. We are not expecting you to debug the workflow live during the call; we are evaluating how well you explain the debugging and decisions that already happened during the build.
+- **Verified in this repo:** run 50130923339 succeeded; `.postman/resources.yaml` records
+  the workspace, 3 collection, 4 environment and spec IDs; `prod` `baseUrl` is
+  `https://api.payments.example.com/v2`; 138 files committed; the Contract export contains
+  37 distinct checks and Smoke 3.
+- **Verified during the original build:** 4 reruns kept every workspace, collection and
+  environment ID unchanged (no duplicates); the monitor schedule only applies at creation;
+  repo-sync 3.x depends on an npm package that doesn't exist (pinned to `2.11.2`). See
+  [`docs/FINDINGS.md`](docs/FINDINGS.md).
+- **Not proven:** a real pass. The spec's servers are placeholders, so `ci.yml` fails with
+  `ENOTFOUND api.payments.example.com`. The Smoke and Contract steps are
+  `continue-on-error: true` until a real backend exists; that should come off then.
 
-Assume your audience is made up of engineers and platform practitioners who work in these systems every day. Do not spend time narrating every low-level implementation detail. Focus on what the automation enables, what changes operationally for the team, what still requires human coordination, and why the pattern matters.
+## 7. Trade-offs (summary)
 
-**Presentation (30 min). Required sections:**
+- `spec-path` over `spec-url`: private repo, but specs must live next to the workflow.
+- `continue-on-error` in `ci.yml`: readable while there's no backend, but it hides real
+  regressions until removed.
+- `generate-ci-workflow: false`: hand edits survive, but upstream template improvements no
+  longer arrive automatically.
+- Pinned `@postman-cs/onboarding-repo-sync@2.11.2`: stable, but frozen until upstream fixes
+  3.x.
+- Claims chosen over Loans for the adaptation analysis: sharper GitLab contrast; Loans'
+  mTLS and async patterns are noted in `FINDINGS.md` section 12 instead.
 
-1. **Problem and Value:** The current discovery/integration friction, the manual steps eliminated, and the estimated engineering time saved per execution. Focus on the operational value unlocked by the automation rather than deep financial ROI math. State your assumptions clearly.
+Full list with when to revisit each: [`docs/TRADE-OFFS.md`](docs/TRADE-OFFS.md).
 
-2. **Solution Demo:** Demo the workflow live for your onboarded service using the working implementation you already built. You may run or rerun it if that helps your presentation, but the expectation is a working demo -- not live debugging. Show the workspace structure, collections, spec in Spec Hub, environments, and monitors. Make clear what the generated assets prove immediately and where customer-specific logic or deeper validation would still need to be added.
+## 8. How I used AI
 
-3. **Adaptation and Scaling:** This is the consulting piece. The customer's environment isn't uniform. Explain:
-   - What in the onboarding workflow stays the same across services and what changes in the inputs, environment configuration, and platform-team coordination required for a service with different infrastructure or CI/CD
-   - How you scale from this pilot to the team's ~50 services in 60 days
-   - Define your repeatable action template—which parts are fully repeatable per service vs what still depends on platform-team coordination, repo hygiene, or CI/CD access
+I used an AI coding assistant (Claude) throughout, as the exercise encourages. What it did
+and what I did:
 
-4. **Handoff and Ownership:** What artifacts do you leave behind? What does the platform team need to maintain this independently? What would require ongoing CSE support vs what's self-serve after Day 90? What would a working session with their team look like?
+**What AI did**
+- Explained the Postman actions, their inputs and outputs, and GitHub Actions behaviour.
+- Read the actions' READMEs and bundled source code to explain behaviour I then verified
+  (for example `generate-ci-workflow`, `monitor-cron`, the GitLab CI template).
+- Drafted the workflow file, the setup log, the findings and these docs.
+- Ran CLI checks I asked for (`postman spec lint`, monitor state) and counted checks in the
+  generated collections.
 
-**Discussion (15 min).** We'll ask scenario-based questions that test your operational awareness and consulting instinct. These may cover topics like what happens after the happy-path demo is over, how you handle requests that push beyond the engagement scope, or how you diagnose automation that behaves differently as real-world conditions change. Come prepared to think on your feet.
+**What I did**
+- Chose the service, the second spec for adaptation, and the scope.
+- Set up the Postman trial, the service account, the GitHub secrets and the repos.
+- Ran every workflow and read the actual results, not just the green tick.
+- Decided what to fix, what to flag to API owners, and what to leave as a documented limit.
 
-## Evaluation Criteria
+**Where AI was wrong and I caught it**
+- It expected `monitor-cron` to turn on the existing monitor; it stayed paused until I
+  checked with the CLI and resumed it.
+- It sent me looking for an API Catalog filter; the Catalog isn't available on the trial.
+- Its first workflow draft created environments without URLs, so every test hit
+  `http:///refunds`.
 
-Your submission is evaluated across four areas. Each area carries equal importance. The build is the entry ticket. The signal comes from how you explain, adapt, and respond to questions.
-
-**Infrastructure Consulting** -- Can you diagnose a customer environment with mixed infrastructure, adapt tooling to different stacks, and clearly articulate what changes per service vs what's universal? Can you scope a realistic working session and identify what the customer needs to provide? Do you understand how the workflow behaves once it leaves the initial happy path and enters real operational use? Can you reason about operational failure modes without needing the exact scenario spelled out for you?
-
-**Value Articulation** -- Can you make the value concrete for an engineering and platform audience? Generic statements like "things are faster" or "improves consistency" don't land. The strongest candidates connect their automation to specific operational pain from the customer scenario -- the kind of pain that costs real engineering hours, causes real incidents (what even is an "incident"? Hint: they're rarely production issues in a large enterprise), or blocks real work. Lightweight assumptions and simple ROI framing can help, but operational value matters more than polished business math.
-
-**Pattern Thinking & Scaling** -- Does your approach prove that the onboarding pattern is a repeatable system, not a series of custom projects? The strongest signal is when your second-spec analysis demonstrates how little actually changes. Beyond that: how do you handle the parts of the environment where GitHub Actions don't apply? Is your 90-day roadmap built on real dependency chains and parallelization opportunities, or is it just "repeat for each service"?
-
-**Co-Execution & Handoff** -- How does the customer team participate and take ownership? What does enablement look like for their platform/ops team? Is independent operation by Day 90 credible based on your plan?
-
-## Provided Materials
-
-**OpenAPI Specifications:**
-
-- [`payment-refund-api-openapi.yaml`](https://github.com/postman-cs/cse-exercise/blob/main/specs/payment-refund-api-openapi.yaml) -- Payment processing service (Lambda/API Gateway)
-- [`loan-origination-api-openapi.yaml`](https://github.com/postman-cs/cse-exercise/blob/main/specs/loan-origination-api-openapi.yaml) -- Loan origination service (ECS/ALB)
-- [`claims-processing-api-openapi.yaml`](https://github.com/postman-cs/cse-exercise/blob/main/specs/claims-processing-api-openapi.yaml) -- Claims processing service (mixed Lambda/ECS, GitLab CI deployments)
-
-**Pre-Built GitHub Actions:**
-
-These are CSE-managed, public-facing actions. You may call them directly or adapt the optional starter asset in this repo.
-
-- [postman-api-onboarding-action](https://github.com/postman-cs/postman-api-onboarding-action) -- End-to-end orchestrator that chains bootstrap + repo-sync
-- [postman-bootstrap-action](https://github.com/postman-cs/postman-bootstrap-action) -- Creates workspace, uploads spec to Spec Hub, generates collections (baseline, smoke, contract), configures environments
-- [postman-repo-sync-action](https://github.com/postman-cs/postman-repo-sync-action) -- Exports collections to repo, generates CI workflow, creates mock servers and monitors, links workspace to repo
-
-**Practical Setup Notes:**
-
-- You'll need a Postman Enterprise trial for this exercise (the actions use features not available on free plans). Here's a walkthrough: [How to Activate a Postman Enterprise Trial](https://www.loom.com/share/f7daa6e93845489fa2b7b55dfde95676)
-- Generate your own Postman API key (PMAK) from your Postman account settings. Set it as a GitHub secret called `POSTMAN_API_KEY` on your repos.
-- The pre-built actions also require a **Postman access token** for workspace linking, governance, and environment association features. To obtain it:
-  1. Install the [Postman CLI](https://learning.postman.com/docs/postman-cli/postman-cli-overview/) if you haven't already.
-  2. Run `postman login` and complete the browser-based authentication.
-  3. Extract the token: `cat ~/.postman/postmanrc | jq -r '.login._profiles[].accessToken'`
-  4. Set it as a GitHub secret called `POSTMAN_ACCESS_TOKEN` on your repos.
-  > **Note:** This token is session-scoped and will expire. If it is missing or stale, some features that depend on authenticated workspace context may not behave as expected even when the workflow itself appears healthy. Validate the resulting artifacts, not just the job status.
-- The actions' `spec-url` input expects a URL the runner can fetch at build time. Since you're checking the OpenAPI spec files into your repo, use the raw GitHub URL (e.g., `https://raw.githubusercontent.com/<you>/<repo>/main/specs/payment-refund-api-openapi.yaml`).
-- The actions persist state across runs using GitHub repository variables and may commit generated workflow files. The default `GITHUB_TOKEN` may not have sufficient permissions for these operations — review the action READMEs for guidance on authentication inputs.
-- Before you spend time debugging workflow logic, do a short preflight:
-  1. Confirm your Postman Enterprise trial is active
-  2. Confirm `POSTMAN_API_KEY` and `POSTMAN_ACCESS_TOKEN` are both configured
-  3. Confirm your chosen `spec-url` is a fetchable raw HTTPS URL
-  4. Confirm your repo/workflow token permissions are sufficient for generated writes and assets
-  If you hit an auth, permission, or account limitation, document it clearly and explain how you validated the strongest path available to you.
-- The repo includes convenience scaffolding under `starter-assets/`. Treat it as a starting point, not a canonical implementation. If you use it, validate its inputs and behavior against the upstream action documentation before relying on it. You may keep it, modify it, or bypass it entirely, but be prepared to explain why you chose that path.
-- You do NOT need an AWS account. The specs represent the customer's APIs but you're working against the Postman API, not deploying cloud infrastructure.
-- Organize your repo or repos however you think best supports repeatable onboarding. Be prepared to justify the topology you chose.
-
-**Documentation & References:**
-
-- Learning Center: [https://learning.postman.com/](https://learning.postman.com/)
-- Postman API authentication: [https://learning.postman.com/docs/developer/postman-api/authentication/](https://learning.postman.com/docs/developer/postman-api/authentication/)
-- Spec Hub: [https://learning.postman.com/docs/designing-and-developing-your-api/managing-apis/](https://learning.postman.com/docs/designing-and-developing-your-api/managing-apis/)
-- Postman CLI: [https://learning.postman.com/docs/postman-cli/postman-cli-overview/](https://learning.postman.com/docs/postman-cli/postman-cli-overview/)
-
-## Submission Requirements
-
-**Format:**
-
-- Presentation deck (PDF or PPTX)
-- One or more GitHub repos containing your working implementation for one service and adaptation analysis for a second service, with links to anything needed for review:
-  - The service OpenAPI specs
-  - The workflow or workflows you actually ran
-  - Generated Postman collections (JSON exports)
-  - Any additional configuration
-- A README (in either repo or separate) with: how you built it, what's universal vs what changes per service, customer ops requirements, run instructions, validation notes, and how you used AI
-
-**What we expect to see in the repo and demo:**
-
-- A real end-to-end run against a real Postman workspace, not a theoretical design
-- The pattern proven on 1 service and evaluated on a second service with meaningfully different characteristics, showing your approach transfers via documented analysis
-- Clear explanation of how the actions chain together and why you structured the workflow the way you did
-- Clear explanation of what the generated test assets establish immediately, where they stop, and how you would extend them for service-specific confidence
-- Clear explanation of why you used, modified, or bypassed the starter material
-- Honest documentation of issues encountered and how you resolved them
-
-**Clarifications:**
-
-- Focus your working implementation on 1 of the 3 provided specs. Focus your adaptation analysis on a 2nd provided spec. The broader environment's variance (GitLab CI, services without specs, etc.) is a design exercise covered in your presentation.
-- You don't need an AWS account. The provided specs represent the customer's APIs. You're onboarding them into Postman, not deploying them.
-- You may start from the included starter asset or build directly from the action documentation. Either way, be prepared to explain why you chose that path and what you changed.
-- Use whatever AI tools you want. Document what AI generated vs what you wrote or validated yourself.
-
-**Time Guidance:**
-
-- Phase 1 (review specs, build workflow, onboard first spec): ~30-45 minutes with AI assistance. If you use the starter material, validate it before relying on it. Debugging is part of the build portion of the exercise. Take time to understand what you're onboarding before automating it, and what you're debugging before fixing it. If you're spending more than an hour here, step back and reassess your approach.
-- Phase 2 (adaptation analysis + presentation + scenario prep): ~1.5 hours -- this is where the real evaluation weight lives. Invest here. Your ability to explain what you built, why it works, what breaks, and how you'd adapt it matters more than the build itself.
-- Practice/refinement: ~0.5 hours
-
-**AI Assistance Policy:** Strongly encouraged. We want your strategy, consulting instinct, and communication -- not manual YAML debugging. Use Claude Code, Cursor, Gemini CLI, or ChatGPT to accelerate.
-
-## What We're Looking For
-
-We want to see that you can take existing tooling, make it work in a realistic scenario, and present a credible plan for a customer engagement. The build should work; the presentation and discussion are where we learn how you think. Specifically:
-
-- The workflow runs end-to-end against a real workspace for 1 service, and your adaptation analysis proves the pattern transfers to a second service with meaningfully different characteristics
-- You can explain how you built the workflow, what decisions you made, and what you ran into
-- You clearly articulate what's universal in the onboarding pattern vs what changes per service
-- You can explain why the generated test assets are a useful operational baseline, what they validate automatically, and where they stop short of full service-specific coverage
-- Your scaling plan distinguishes between what becomes repeatable per service and what still depends on customer/platform coordination
-- You clearly communicate the practical value of the pattern to an engineering/platform audience, with lightweight assumptions where helpful, and explain why it matters beyond a one-time demo
-- Your handoff plan addresses the platform/ops team specifically -- what do they need to maintain this without CSE involvement?
-- You can think on your feet when asked about failure modes, operational edge cases, and scope management -- not just recite your slides or treat the discussion like a scripted status update
-- You're honest about what AI generated vs what you wrote, validated, or changed yourself
+**My rule:** no claim goes in these docs or the presentation unless I saw it in a run, a
+file or the CLI. Where something is inferred rather than verified, the docs say so.
