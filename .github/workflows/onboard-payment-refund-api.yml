@@ -1,0 +1,89 @@
+name: Onboard payment-refund-api
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  onboard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Mint Postman access token
+        id: postman_token
+        uses: postman-cs/postman-resolve-service-token-action@v2
+        with:
+          postman-api-key: ${{ secrets.POSTMAN_API_KEY }}
+          postman-region: us
+
+      - name: Onboard payment-refund-api into Postman
+        uses: postman-cs/postman-api-onboarding-action@v3
+        with:
+          project-name: payment-refund-api
+          spec-path: specs/payment-refund-api-openapi.yaml
+          postman-api-key: ${{ secrets.POSTMAN_API_KEY }}
+          postman-access-token: ${{ steps.postman_token.outputs.token }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          gh-fallback-token: ${{ secrets.GH_WORKFLOW_PAT }}
+          environments-json: '["prod","uat","qa","dev"]'
+          env-runtime-urls-json: >-
+            {"prod":"https://api.payments.example.com/v2","uat":"https://api-uat.payments.example.com/v2","qa":"https://api-qa.payments.example.com/v2","dev":"https://api-dev.payments.example.com/v2"}
+          # First run in this repo: true, so repo-sync creates ci.yml and
+          # postman-preview-gc.yml. After that first run, set this to false so
+          # later runs don't overwrite any hand edits to those two files.
+          generate-ci-workflow: true
+          # Monitor was created but left disabled (no cron -> fires once per workflow
+          # invocation only). This runs it on Postman's own schedule, independent of any
+          # git activity - every 6h, matching ci.yml's cron for consistency.
+          monitor-cron: "0 */6 * * *"
+
+      # repo-sync writes collections as per-request YAML under postman/collections/ (its
+      # own native, git-diffable format). This step additionally exports the same 3
+      # collections in the classic Postman v2.1 export schema (the literal
+      # .postman_collection.json format the Postman app's own "Export" button produces),
+      # read straight from the Postman API using the resources.yaml IDs repo-sync just
+      # wrote - so these files are always regenerated fresh on every onboarding run, never
+      # hand-exported once and left to go stale.
+      - name: Export collections as v2.1 JSON
+        env:
+          POSTMAN_API_KEY: ${{ secrets.POSTMAN_API_KEY }}
+        run: |
+          mkdir -p postman/exports
+          ruby <<'RUBY'
+          require 'yaml'
+          require 'net/http'
+          require 'uri'
+          require 'json'
+
+          config = YAML.load_file('.postman/resources.yaml')
+          collections = config.fetch('canonical').fetch('collections')
+
+          collections.each do |path, id|
+            name = File.basename(path)
+            uri = URI("https://api.getpostman.com/collections/#{id}")
+            req = Net::HTTP::Get.new(uri)
+            req['X-Api-Key'] = ENV.fetch('POSTMAN_API_KEY')
+            res = Net::HTTP.start(uri.hostname, uri.port, use_ssl: true) { |http| http.request(req) }
+            raise "Failed to export #{name}: #{res.code} #{res.body}" unless res.code == '200'
+            # GET /collections/{id} wraps the real v2.1 collection in {"collection": {...}} -
+            # unwrap it so the committed file matches the Postman app's own "Export" output
+            # (top-level info/item keys), not the API envelope.
+            body = JSON.parse(res.body).fetch('collection')
+            File.write("postman/exports/#{name}.postman_collection.json", JSON.pretty_generate(body))
+          end
+          RUBY
+
+      - name: Commit exported collection JSON
+        run: |
+          git config user.name "postman-bot"
+          git config user.email "support@postman.com"
+          git add postman/exports
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: export collections as v2.1 JSON"
+            git push
+          fi
