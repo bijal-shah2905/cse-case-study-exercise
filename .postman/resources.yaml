@@ -1,0 +1,15 @@
+version: 2
+workspace:
+  id: 3caccb89-6ec0-4322-8d13-968a3c924c2f
+canonical:
+  collections:
+    ../postman/collections/payment-refund-api: 60937818-c42814c7-dd56-51b9-afcc-bcf004cc983a
+    ../postman/collections/[Smoke] payment-refund-api: 60937818-d341528b-ba06-5cdd-bd13-0e3b6e958e39
+    ../postman/collections/[Contract] payment-refund-api: 60937818-3982542f-bba5-553a-8b0e-45304de78e6c
+  environments:
+    ../postman/environments/prod.postman_environment.json: 60937818-f8d215c9-2ff6-4100-8f4f-8dbd21d84123
+    ../postman/environments/uat.postman_environment.json: 60937818-38e54405-fd79-4aec-a0c6-5b723ecc0056
+    ../postman/environments/qa.postman_environment.json: 60937818-db875e7a-cc49-491e-870f-3dd9c82abfdf
+    ../postman/environments/dev.postman_environment.json: 60937818-a9d13f70-3596-4c27-9f02-6c057557c021
+  specs:
+    ../specs/payment-refund-api-openapi.yaml: ae72cc98-8bc5-4ed7-9c12-601b8e4c6ec2
